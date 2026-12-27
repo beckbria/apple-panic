@@ -703,6 +703,37 @@ func (w *World) PlayerDigShovelHeight() float64 {
 	return 1.0 - easeDigArc((cycle-0.5)*2.0)
 }
 
+// PlayerClimbPhase returns the continuous climbing cycle phase in [0.0, 1.0)
+// driven by the player's smoothly interpolated Y coordinate (1 full left+right
+// limb cycle per 16 scanlines = 2 cycles per floor). Reverses when climbing down
+// and holds steady whenever the player stops on a ladder.
+func (w *World) PlayerClimbPhase() float64 {
+	const climbCycleScanlines = 16.0
+	_, py := w.PlayerRenderPos()
+	phase := math.Mod(py/climbCycleScanlines, 1.0)
+	if phase < 0 {
+		phase += 1.0
+	}
+	return phase
+}
+
+// PlayerRunPhase returns the continuous running stride phase in [0.0, 1.0)
+// driven by the player's smoothly interpolated X coordinate (1 full 2-step stride
+// per 8 logical X units = ~1.875 strides/sec at 100% speed, preventing leg strobing).
+func (w *World) PlayerRunPhase() float64 {
+	const runStrideLogicalX = 8.0
+	px, _ := w.PlayerRenderPos()
+	dist := px
+	if !w.Player.FacingRight {
+		dist = -px
+	}
+	phase := math.Mod(dist/runStrideLogicalX, 1.0)
+	if phase < 0 {
+		phase += 1.0
+	}
+	return phase
+}
+
 // HoleRenderStage returns the hole's visual cutout stage in [0..5] for rendering.
 // When OriginalGraphics is enabled, it returns the discrete integer Stage.
 func (w *World) HoleRenderStage(h Hole) float64 {

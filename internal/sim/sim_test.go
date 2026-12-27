@@ -1128,6 +1128,84 @@ func TestSmoothDigAndFillAnimationsAndOriginalGraphicsToggle(t *testing.T) {
 	}
 }
 
+func TestPlayerClimbAndRunPhases(t *testing.T) {
+	acc := config.DefaultConfig().Accessibility
+	acc.ToggleControls = false
+	acc.OriginalGraphics = false
+	w := newActiveWorld(acc)
+	w.Monsters[0] = Monster{Slot: 0, Active: true, Type: levels.MonsterApple, X: 120, Y: 0x06, State: MonsterPatrol}
+	w.Ladders = []levels.Ladder{{X: 40, YTop: 0x0F, YBot: 0xAF}}
+
+	// 1. Climbing up: phase progresses smoothly every 60Hz frame, freezes when stopped, and reverses going down.
+	w.Player.X = 40
+	w.Player.Y = 0xA0
+	var climbPhases []float64
+	for i := 0; i < 32; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Up: true})
+		climbPhases = append(climbPhases, w.PlayerClimbPhase())
+	}
+	distinctClimb := make(map[int]bool)
+	for _, ph := range climbPhases {
+		distinctClimb[int(ph*16)] = true
+	}
+	if len(distinctClimb) < 8 {
+		t.Fatalf("expected smooth multi-frame climbing progression across limb cycle, got only %d distinct buckets", len(distinctClimb))
+	}
+
+	// Stop on ladder: phase stays steady once step completes.
+	for i := 0; i < 8; i++ {
+		w.Update(1.0/60.0, InputSnapshot{})
+	}
+	stoppedPhase := w.PlayerClimbPhase()
+	for i := 0; i < 8; i++ {
+		w.Update(1.0/60.0, InputSnapshot{})
+		if got := w.PlayerClimbPhase(); got != stoppedPhase {
+			t.Fatalf("expected climbing phase to hold steady while stopped on ladder, got %.3f want %.3f", got, stoppedPhase)
+		}
+	}
+
+	// 2. Running right for 1 second (60 frames at 100% speed):
+	//    15 logical X/sec / 8 logical X per stride => ~1.875 strides/sec (~1.5..2.2 wraps),
+	//    with smooth intermediate 60Hz phases (no rapid 15 Hz flashing).
+	w.Player.X = 20
+	w.Player.Y = 0xA0
+	w.Player.State = PlayerIdle
+	w.syncRenderPrevPositions()
+	wrapsRight := 0
+	distinctRun := make(map[int]bool)
+	prevPh := w.PlayerRunPhase()
+	for i := 0; i < 60; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Right: true})
+		ph := w.PlayerRunPhase()
+		distinctRun[int(ph*16)] = true
+		if ph < prevPh-0.5 {
+			wrapsRight++
+		}
+		prevPh = ph
+	}
+	if len(distinctRun) < 12 {
+		t.Fatalf("expected smooth multi-frame run cycle, got only %d distinct buckets", len(distinctRun))
+	}
+	if wrapsRight < 1 || wrapsRight > 3 {
+		t.Fatalf("expected ~2 full strides per second while running, got %d wraps in 1s", wrapsRight)
+	}
+
+	// 3. Running left also advances phase forward (wraps 1 -> 0 rather than running backward).
+	wrapsLeft := 0
+	prevPh = w.PlayerRunPhase()
+	for i := 0; i < 60; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Left: true})
+		ph := w.PlayerRunPhase()
+		if ph < prevPh-0.5 {
+			wrapsLeft++
+		}
+		prevPh = ph
+	}
+	if wrapsLeft < 1 || wrapsLeft > 3 {
+		t.Fatalf("expected ~2 forward stride wraps per second while running left, got %d", wrapsLeft)
+	}
+}
+
 
 
 

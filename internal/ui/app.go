@@ -1041,18 +1041,35 @@ func (a *App) renderWorldToCanvas() {
 	if w.Phase != sim.PhaseDying || hasCatchingMonster || int(a.elapsedSec*16)%2 == 0 {
 		pl := &w.Player
 		px, py := w.PlayerRenderPos()
-		if (pl.State == sim.PlayerDigging || pl.State == sim.PlayerFilling) && !w.Accessibility.OriginalGraphics {
-			digKey := "player_dig_left"
-			if pl.FacingRight {
-				digKey = "player_dig_right"
+		drawnCustom := false
+		if !w.Accessibility.OriginalGraphics {
+			switch pl.State {
+			case sim.PlayerDigging, sim.PlayerFilling:
+				digKey := "player_dig_left"
+				if pl.FacingRight {
+					digKey = "player_dig_right"
+				}
+				if anim := p.Animations[digKey]; anim == nil || len(anim.Frames) <= 2 {
+					p.DrawPlayerDigArc(dst, pl.FacingRight, pl.State == sim.PlayerDigging, 2*px, py, w.PlayerDigShovelHeight())
+					drawnCustom = true
+				}
+			case sim.PlayerClimbing:
+				if anim := p.Animations["player_climb"]; anim == nil || len(anim.Frames) <= 2 {
+					p.DrawPlayerClimb(dst, 2*px, py, w.PlayerClimbPhase())
+					drawnCustom = true
+				}
+			case sim.PlayerRunning:
+				runKey := "player_run_left"
+				if pl.FacingRight {
+					runKey = "player_run_right"
+				}
+				if anim := p.Animations[runKey]; anim == nil || len(anim.Frames) <= 2 {
+					p.DrawPlayerRun(dst, pl.FacingRight, 2*px, py, w.PlayerRunPhase())
+					drawnCustom = true
+				}
 			}
-			// Use smooth pivoting pickaxe (dig) / shovel (fill) arc unless an external HD pack supplies a >2-frame dig strip.
-			if anim := p.Animations[digKey]; anim == nil || len(anim.Frames) <= 2 {
-				p.DrawPlayerDigArc(dst, pl.FacingRight, pl.State == sim.PlayerDigging, 2*px, py, w.PlayerDigShovelHeight())
-			} else {
-				p.DrawAnimation(dst, digKey, 0, a.elapsedSec, 2*px, py)
-			}
-		} else {
+		}
+		if !drawnCustom {
 			var animKey string
 			step := pl.AnimStep
 			switch pl.State {

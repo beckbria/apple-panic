@@ -43,7 +43,7 @@
       try {
         const go = new Go();
         const result = await WebAssembly.instantiateStreaming(
-          fetch("apple-panic.wasm?v=99b74d54ef7c", { cache: "no-cache" }),
+          fetch("apple-panic.wasm?v=8c28494da3d5", { cache: "no-cache" }),
           go.importObject
         );
         loading.remove();

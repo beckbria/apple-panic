@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -229,6 +230,190 @@ func buildDigArcSprites(digR0, digR1, digL0, digL1 *image.NRGBA) (bodyR, bodyL, 
 	return bodyR, bodyL, pickR, pickL, shovelR, shovelL
 }
 
+// drawThickSegment stamps a crisp white capsule/thick pixel segment onto an NRGBA sprite canvas.
+func drawThickSegment(dst *image.NRGBA, x0, y0, x1, y1, halfW, halfH float64, c color.NRGBA) {
+	b := dst.Bounds()
+	dx, dy := x1-x0, y1-y0
+	dist := math.Hypot(dx, dy)
+	steps := int(math.Ceil(dist*2.0)) + 1
+	for s := 0; s <= steps; s++ {
+		t := 0.0
+		if steps > 0 {
+			t = float64(s) / float64(steps)
+		}
+		cx := x0 + dx*t
+		cy := y0 + dy*t
+		minX := int(math.Floor(cx - halfW + 0.5))
+		maxX := int(math.Floor(cx + halfW + 0.5))
+		minY := int(math.Floor(cy - halfH + 0.5))
+		maxY := int(math.Floor(cy + halfH + 0.5))
+		for y := minY; y <= maxY; y++ {
+			if y < b.Min.Y || y >= b.Max.Y {
+				continue
+			}
+			for x := minX; x <= maxX; x++ {
+				if x < b.Min.X || x >= b.Max.X {
+					continue
+				}
+				dst.SetNRGBA(x, y, c)
+			}
+		}
+	}
+}
+
+// buildClimbFrames synthesizes a 16-frame climbing cycle built from the classic
+// back-of-head and torso pixels with smoothly animated arms and legs reaching
+// and pulling 180 degrees out of phase along the ladder rails.
+func buildClimbFrames(climb0Raw *image.NRGBA) []*ebiten.Image {
+	const numFrames = 16
+	frames := make([]*ebiten.Image, numFrames)
+
+	for i := 0; i < numFrames; i++ {
+		phase := float64(i) / float64(numFrames)
+		raw := image.NewNRGBA(climb0Raw.Bounds())
+
+		// Copy stationary classic back-of-head (rows 0..4, cols 4..8) and torso (rows 5..9, cols 5..7).
+		for y := 0; y < 10; y++ {
+			for x := 8; x < 18; x++ {
+				if c := climb0Raw.NRGBAAt(x, y); c.A != 0 {
+					raw.SetNRGBA(x, y, c)
+				}
+			}
+		}
+		for y := 10; y < 20; y++ {
+			for x := 10; x < 16; x++ {
+				if c := climb0Raw.NRGBAAt(x, y); c.A != 0 {
+					raw.SetNRGBA(x, y, c)
+				}
+			}
+		}
+
+		// Right side elevation eR in [0=down, 1=up]; left side is 180° out of phase (1 - eR).
+		eR := 0.5 * (1.0 - math.Cos(2.0*math.Pi*phase))
+		eL := 1.0 - eR
+
+		drawSide := func(e float64, mirror bool) {
+			mx := func(x float64) float64 {
+				if mirror {
+					return 25.0 - x
+				}
+				return x
+			}
+
+			// Arm: shoulder (15.5, 11) -> elbow -> hand reaching smoothly along ladder rail (x ~ 21.5).
+			// Subtle outward elbow arc when passing through mid-stroke makes the reach clearly legible.
+			reachOut := math.Sin(math.Pi * e)
+			elbowX := 21.0 + 1.5*reachOut
+			elbowY := 12.5 - 3.5*e
+			handX := 21.5
+			handY := 18.5 * (1.0 - e) // 18.5 (low grip) -> 0.5 (high overhead grip)
+			drawThickSegment(raw, mx(15.5), 11.0, mx(elbowX), elbowY, 1.3, 1.1, colWhite)
+			drawThickSegment(raw, mx(elbowX), elbowY, mx(handX), handY, 1.4, 1.1, colWhite)
+
+			// Leg: hip (15.0, 19) -> knee swinging out & up -> foot lifting from y=30.5 to y=24.5.
+			kneeX := 15.0 + 6.5*e
+			kneeY := 24.0 - 5.0*e
+			footX := 15.0 + 6.5*e
+			footY := 30.5 - 6.0*e
+			drawThickSegment(raw, mx(15.0), 19.0, mx(kneeX), kneeY, 1.4, 1.2, colWhite)
+			drawThickSegment(raw, mx(kneeX), kneeY, mx(footX), footY, 1.4, 1.2, colWhite)
+		}
+
+		drawSide(eR, false)
+		drawSide(eL, true)
+
+		frames[i] = ebiten.NewImageFromImage(addSpriteOutline(raw))
+	}
+	return frames
+}
+
+// buildRunFrames synthesizes smooth 16-frame right- and left-facing running cycles
+// built from the classic head/neck/torso pixels with smoothly striding arms and legs.
+func buildRunFrames(runR0Raw, runL0Raw *image.NRGBA) (rightFrames, leftFrames []*ebiten.Image) {
+	const numFrames = 16
+	rightFrames = make([]*ebiten.Image, numFrames)
+	leftFrames = make([]*ebiten.Image, numFrames)
+
+	for i := 0; i < numFrames; i++ {
+		theta := 2.0 * math.Pi * float64(i) / float64(numFrames)
+		rawR := image.NewNRGBA(runR0Raw.Bounds())
+
+		// Copy stationary classic head (rows 0..3, cols 4..8), neck (row 4, col 6), torso (rows 5..9, cols 4..7).
+		for y := 0; y < 10; y++ {
+			for x := 8; x < 18; x++ {
+				if c := runR0Raw.NRGBAAt(x, y); c.A != 0 {
+					rawR.SetNRGBA(x, y, c)
+				}
+			}
+		}
+		for y := 10; y < 20; y++ {
+			for x := 8; x < 16; x++ {
+				if c := runR0Raw.NRGBAAt(x, y); c.A != 0 {
+					rawR.SetNRGBA(x, y, c)
+				}
+			}
+		}
+
+		drawLeg := func(a float64) {
+			// Hip at (12.0, 19.0); smooth natural running stride from back kick to front plant.
+			kneeX := 12.0 + 4.5*math.Cos(a)
+			kneeY := 23.5 - 1.5*math.Sin(a)
+			footX := 12.0 + 7.2*math.Cos(a-0.35)
+			footY := 30.5
+			if s := math.Sin(a); s < 0 {
+				// Recovery swing lifts foot smoothly off the floor.
+				footY = 30.5 + 4.5*s
+			}
+			drawThickSegment(rawR, 12.0, 19.0, kneeX, kneeY, 1.4, 1.2, colWhite)
+			drawThickSegment(rawR, kneeX, kneeY, footX, footY, 1.4, 1.2, colWhite)
+			// Forward-pointing toe on foot
+			drawThickSegment(rawR, footX, footY, footX+2.0, footY, 1.0, 0.9, colWhite)
+		}
+
+		drawArm := func(a float64) {
+			// Shoulder at (12.0, 11.0); arms swing smoothly in opposition to legs.
+			elbowX := 12.0 + 4.2*math.Cos(a)
+			elbowY := 14.0 - 0.8*math.Cos(a)
+			handX := elbowX + 3.2*math.Cos(a) + 1.4
+			handY := elbowY - 3.2*math.Cos(a)
+			drawThickSegment(rawR, 12.0, 11.0, elbowX, elbowY, 1.2, 1.1, colWhite)
+			drawThickSegment(rawR, elbowX, elbowY, handX, handY, 1.2, 1.1, colWhite)
+		}
+
+		// Back leg & arm, then front leg & arm (180° out of phase).
+		drawLeg(theta + math.Pi)
+		drawLeg(theta)
+		drawArm(theta)
+		drawArm(theta + math.Pi)
+
+		rightFrames[i] = ebiten.NewImageFromImage(addSpriteOutline(rawR))
+
+		// Mirror horizontally across the 14-base-px player center (x' = 27 - x) so left-facing
+		// aligns pixel-for-pixel with classic runL0 (head cols 5..9, neck col 7).
+		rawL := image.NewNRGBA(runL0Raw.Bounds())
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 28; x++ {
+				if c := rawR.NRGBAAt(x, y); c.A != 0 {
+					mx := 27 - x
+					if mx >= 0 && mx < 42 {
+						rawL.SetNRGBA(mx, y, c)
+					}
+				}
+			}
+		}
+		// Preserve runL0's classic green neck pixel at row 4, col 7 (subpixels x=14..15, y=8..9).
+		for y := 8; y < 10; y++ {
+			for x := 14; x < 16; x++ {
+				if c := runL0Raw.NRGBAAt(x, y); c.A != 0 {
+					rawL.SetNRGBA(x, y, c)
+				}
+			}
+		}
+		leftFrames[i] = ebiten.NewImageFromImage(addSpriteOutline(rawL))
+	}
+	return rightFrames, leftFrames
+}
+
 // LoadClassicPack builds the default Asset Pack from the embedded classic
 // binary, extracting all sprites, environment tiles, HUD glyphs, and
 // the animated title sequence.
@@ -270,11 +455,14 @@ func LoadClassicPack() (*Pack, error) {
 		return ebiten.NewImageFromImage(addSpriteOutline(decodePlayerRaw(baseAddr)))
 	}
 
-	runR0 := decodePlayerFrame(0x6000)
+	runR0Raw := decodePlayerRaw(0x6000)
+	runR0 := ebiten.NewImageFromImage(addSpriteOutline(runR0Raw))
 	runR1 := decodePlayerFrame(0x6180)
-	runL0 := decodePlayerFrame(0x6300)
+	runL0Raw := decodePlayerRaw(0x6300)
+	runL0 := ebiten.NewImageFromImage(addSpriteOutline(runL0Raw))
 	runL1 := decodePlayerFrame(0x6480)
-	climb0 := decodePlayerFrame(0x6600)
+	climb0Raw := decodePlayerRaw(0x6600)
+	climb0 := ebiten.NewImageFromImage(addSpriteOutline(climb0Raw))
 	climb1 := decodePlayerFrame(0x6780)
 	digR0Raw := decodePlayerRaw(0x6900) // shovel down
 	digR1Raw := decodePlayerRaw(0x6A80) // shovel up
@@ -286,6 +474,8 @@ func LoadClassicPack() (*Pack, error) {
 	digL1 := ebiten.NewImageFromImage(addSpriteOutline(digL1Raw))
 
 	p.PlayerDigBodyRight, p.PlayerDigBodyLeft, p.PickaxeRight, p.PickaxeLeft, p.ShovelRight, p.ShovelLeft = buildDigArcSprites(digR0Raw, digR1Raw, digL0Raw, digL1Raw)
+	p.PlayerClimbFrames = buildClimbFrames(climb0Raw)
+	p.PlayerRunRightFrames, p.PlayerRunLeftFrames = buildRunFrames(runR0Raw, runL0Raw)
 
 	p.Animations["player_idle_right"] = &Animation{Frames: []*ebiten.Image{runR0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}
 	p.Animations["player_idle_left"] = &Animation{Frames: []*ebiten.Image{runL0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}

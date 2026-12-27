@@ -80,6 +80,11 @@ type Pack struct {
 	ShovelRight        *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (4, 7))
 	ShovelLeft         *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (24, 7))
 
+	// Smooth multi-frame limb-animated climbing & running cycles for 60 FPS mode
+	PlayerClimbFrames    []*ebiten.Image // 16 frames, 21 x 16 logical
+	PlayerRunRightFrames []*ebiten.Image // 16 frames, 21 x 16 logical
+	PlayerRunLeftFrames  []*ebiten.Image // 16 frames, 21 x 16 logical
+
 	// Environment & HUD textures
 	BrickGirder   *ebiten.Image   // 280 x 6 logical
 	GroundFloor   *ebiten.Image   // 280 x 2 logical
@@ -225,6 +230,40 @@ func (p *Pack) DrawPlayerDigArc(dst *ebiten.Image, facingRight, isDigging bool, 
 	op.GeoM.Rotate(rot)
 	op.GeoM.Translate(pivotDstX*sf, pivotDstY*sf)
 	dst.DrawImage(tool, &op)
+}
+
+func frameAtPhase(frames []*ebiten.Image, phase float64) *ebiten.Image {
+	n := len(frames)
+	if n == 0 {
+		return nil
+	}
+	p := phase - float64(int(phase))
+	if p < 0 {
+		p += 1.0
+	}
+	idx := int(p*float64(n)) % n
+	if idx < 0 {
+		idx += n
+	}
+	return frames[idx]
+}
+
+// DrawPlayerClimb renders the smooth limb-animated climbing sprite at phase in [0, 1).
+func (p *Pack) DrawPlayerClimb(dst *ebiten.Image, logicalX, logicalY, phase float64) {
+	if frame := frameAtPhase(p.PlayerClimbFrames, phase); frame != nil {
+		p.DrawLogical(dst, frame, logicalX, logicalY, 21, 16)
+	}
+}
+
+// DrawPlayerRun renders the smooth multi-frame running sprite at phase in [0, 1).
+func (p *Pack) DrawPlayerRun(dst *ebiten.Image, facingRight bool, logicalX, logicalY, phase float64) {
+	frames := p.PlayerRunLeftFrames
+	if facingRight {
+		frames = p.PlayerRunRightFrames
+	}
+	if frame := frameAtPhase(frames, phase); frame != nil {
+		p.DrawLogical(dst, frame, logicalX, logicalY, 21, 16)
+	}
 }
 
 // ExternalManifest describes an optional JSON manifest for replacing classic assets
