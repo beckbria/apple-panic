@@ -845,26 +845,54 @@ func (a *App) drawPlayingScreen(screen *ebiten.Image) {
 
 type guideSegment struct {
 	X int
-	Y int
-	H int
+	Y float64
+	H float64
 }
 
 const (
 	brickGirderHeight = 6
-	guideDashHeight   = 3
-	guideDashPeriod   = 6
-	guideSpanTopPad   = 2
+	guideDashHeight   = 4
+	guideDashPeriod   = 8
+	guideDashOffset   = 1
 )
 
+// holeCutoutDepth returns the vertical cutout depth (in logical scanlines, 0..6)
+// at the horizontal center of a hole, matching drawSmoothHoleCutout and HoleStages.
+func holeCutoutDepth(stage float64) float64 {
+	if stage <= 0 {
+		return 0
+	}
+	if stage >= 5.0 {
+		return brickGirderHeight
+	}
+	if stage <= 1.0 {
+		return 2.0 * stage
+	}
+	if stage <= 4.0 {
+		return stage + 1.0
+	}
+	fullH := 3.0 + 3.0*(stage-4.0)
+	if fullH < 5.0 {
+		return 5.0
+	}
+	return fullH
+}
+
 // alignmentGuideSegments computes non-overlapping vertical dashed guide segments
-// beneath open/partially-dug holes. Multiple aligned holes at the same X share a
-// single guide starting from the topmost hole, and each inter-floor span uses
-// identical dash positions so segments never overlap or clip into girders.
-func alignmentGuideSegments(holes []sim.Hole) []guideSegment {
+// through and beneath open/partially-dug holes. Multiple aligned holes at the
+// same X share a single guide starting from the topmost hole. The 8-scanline
+// dash period divides the 32-scanline floor spacing evenly so dashes run
+// continuously through open holes while skipping solid brick girders; partially
+// dug holes clip the girder dash to their dug-out depth.
+func alignmentGuideSegments(holes []sim.Hole, renderStage func(sim.Hole) float64) []guideSegment {
 	if len(holes) == 0 {
 		return nil
 	}
+	type colFloor struct {
+		x, floor int
+	}
 	topFloorByX := make(map[int]int, len(holes))
+	holeStage := make(map[colFloor]float64, len(holes))
 	xs := make([]int, 0, len(holes))
 	for _, h := range holes {
 		if h.Stage <= 0 || h.FloorIdx < 0 || h.FloorIdx >= len(sim.BrickFloorYs) {
@@ -876,19 +904,38 @@ func alignmentGuideSegments(holes []sim.Hole) []guideSegment {
 		} else if h.FloorIdx < prev {
 			topFloorByX[h.X] = h.FloorIdx
 		}
+		stage := float64(h.Stage)
+		if renderStage != nil {
+			stage = renderStage(h)
+		}
+		key := colFloor{x: h.X, floor: h.FloorIdx}
+		if stage > holeStage[key] {
+			holeStage[key] = stage
+		}
 	}
 	slices.Sort(xs)
 
 	var segs []guideSegment
 	for _, x := range xs {
 		for f := topFloorByX[x]; f < len(sim.BrickFloorYs); f++ {
-			spanTop := sim.BrickFloorYs[f] + brickGirderHeight
+			fy := sim.BrickFloorYs[f]
+			if stage := holeStage[colFloor{x: x, floor: f}]; stage > 0 {
+				dashTop := float64(fy + guideDashOffset)
+				dashBot := dashTop + guideDashHeight
+				openBot := float64(fy) + holeCutoutDepth(stage)
+				if dashBot > openBot {
+					dashBot = openBot
+				}
+				if dashBot > dashTop {
+					segs = append(segs, guideSegment{X: x, Y: dashTop, H: dashBot - dashTop})
+				}
+			}
 			spanBot := sim.GroundFloorY
 			if f+1 < len(sim.BrickFloorYs) {
 				spanBot = sim.BrickFloorYs[f+1]
 			}
-			for y := spanTop + guideSpanTopPad; y+guideDashHeight <= spanBot; y += guideDashPeriod {
-				segs = append(segs, guideSegment{X: x, Y: y, H: guideDashHeight})
+			for y := fy + guideDashOffset + guideDashPeriod; y+guideDashHeight <= spanBot; y += guideDashPeriod {
+				segs = append(segs, guideSegment{X: x, Y: float64(y), H: guideDashHeight})
 			}
 		}
 	}
@@ -905,22 +952,13 @@ func (a *App) renderWorldToCanvas() {
 		sf = 2.0
 	}
 
-	// 1. Optional vertical alignment plumb guides beneath holes
-	if w.Accessibility.ShowAlignmentGuides {
-		guideClr := color.RGBA{R: 0x0E, G: 0x9E, B: 0xC0, A: 0xFF}
-		for _, seg := range alignmentGuideSegments(w.Holes) {
-			cx := float32(float64(2*seg.X+7) * sf)
-			vector.FillRect(dst, cx-float32(0.75*sf), float32(float64(seg.Y)*sf), float32(1.5*sf), float32(float64(seg.H)*sf), guideClr, false)
-		}
-	}
-
-	// 2. Draw 5 brick girders + bottom ground floor
+	// 1. Draw 5 brick girders + bottom ground floor
 	for _, fy := range sim.BrickFloorYs {
 		p.DrawLogical(dst, p.BrickGirder, 0, float64(fy), assets.BaseWidth, 6)
 	}
 	p.DrawLogical(dst, p.GroundFloor, 0, float64(sim.GroundFloorY), assets.BaseWidth, 2)
 
-	// 3. Draw hole cutouts on the 5 brick girders
+	// 2. Draw hole cutouts on the 5 brick girders
 	if !w.Accessibility.OriginalGraphics {
 		for _, h := range w.Holes {
 			if h.Stage <= 0 {
@@ -950,6 +988,15 @@ func (a *App) renderWorldToCanvas() {
 			}
 			fy := sim.BrickFloorYs[h.FloorIdx]
 			p.DrawLogical(dst, p.HoleStages[idx], float64(2*h.X), float64(fy), 14, 6)
+		}
+	}
+
+	// 3. Optional vertical alignment plumb guides through and beneath holes
+	if w.Accessibility.ShowAlignmentGuides {
+		guideClr := color.RGBA{R: 0x0E, G: 0x9E, B: 0xC0, A: 0xFF}
+		for _, seg := range alignmentGuideSegments(w.Holes, w.HoleRenderStage) {
+			cx := float32(float64(2*seg.X+7) * sf)
+			vector.FillRect(dst, cx-float32(0.75*sf), float32(seg.Y*sf), float32(1.5*sf), float32(seg.H*sf), guideClr, false)
 		}
 	}
 
