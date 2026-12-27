@@ -72,6 +72,12 @@ type Pack struct {
 
 	Animations map[string]*Animation
 
+	// Stationary digging body + pivoting shovel sprites for smooth 60 FPS dig/fill arc
+	PlayerDigBodyRight *ebiten.Image // 21 x 16 logical
+	PlayerDigBodyLeft  *ebiten.Image // 21 x 16 logical
+	ShovelRight        *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (4, 7))
+	ShovelLeft         *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (24, 7))
+
 	// Environment & HUD textures
 	BrickGirder   *ebiten.Image   // 280 x 6 logical
 	GroundFloor   *ebiten.Image   // 280 x 2 logical
@@ -130,6 +136,60 @@ func (p *Pack) DrawAnimation(dst *ebiten.Image, animKey string, step int, elapse
 	}
 	frame := anim.FrameByStep(step, elapsedSec)
 	p.DrawLogical(dst, frame, logicalX, logicalY, anim.LogicalWidth, anim.LogicalHeight)
+}
+
+// DrawPlayerDigArc renders the stationary digging player body with the shovel
+// pivoting smoothly in an arc at height in [0.0 (lowest / in hole), 1.0 (highest / overhead)].
+func (p *Pack) DrawPlayerDigArc(dst *ebiten.Image, facingRight bool, logicalX, logicalY, height float64) {
+	if height < 0 {
+		height = 0
+	} else if height > 1 {
+		height = 1
+	}
+	sf := p.ScaleFactor
+	if sf <= 0 {
+		sf = 2.0
+	}
+
+	const (
+		shovelAngleLow  = 0.90  // ~+51.6° (blade down in hole)
+		shovelAngleHigh = -0.74 // ~-42.4° (blade lifted overhead)
+	)
+	angle := shovelAngleLow + (shovelAngleHigh-shovelAngleLow)*height
+
+	body := p.PlayerDigBodyLeft
+	shovel := p.ShovelLeft
+	if facingRight {
+		body = p.PlayerDigBodyRight
+		shovel = p.ShovelRight
+	}
+	if body != nil {
+		p.DrawLogical(dst, body, logicalX, logicalY, 21, 16)
+	}
+	if shovel == nil {
+		return
+	}
+
+	sb := shovel.Bounds()
+	var pivotSrcX, pivotDstX, rot float64
+	if facingRight {
+		pivotSrcX = 4.0
+		pivotDstX = logicalX + 5.0
+		rot = angle
+	} else {
+		pivotSrcX = float64(sb.Dx()) - 4.0
+		pivotDstX = logicalX + 8.5
+		rot = -angle
+	}
+	pivotSrcY := float64(sb.Dy()) / 2.0
+	pivotDstY := logicalY + 6.5
+
+	var op ebiten.DrawImageOptions
+	op.GeoM.Translate(-pivotSrcX, -pivotSrcY)
+	op.GeoM.Scale(sf/2.0, sf/2.0)
+	op.GeoM.Rotate(rot)
+	op.GeoM.Translate(pivotDstX*sf, pivotDstY*sf)
+	dst.DrawImage(shovel, &op)
 }
 
 // ExternalManifest describes an optional JSON manifest for replacing classic assets

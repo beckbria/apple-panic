@@ -89,6 +89,10 @@ type Accessibility struct {
 	// VideoMode switches between full color ("color") and 1980s green phosphor
 	// monochrome monitor simulation ("monochrome").
 	VideoMode VideoMode `json:"video_mode"`
+
+	// OriginalGraphics renders player and monster movement at the original
+	// stepped Apple II tick rate instead of smooth 60 FPS interpolated motion.
+	OriginalGraphics bool `json:"original_graphics"`
 }
 
 // Config stores persistent player preferences and high score.
@@ -111,6 +115,7 @@ func DefaultConfig() Config {
 			ShowAlignmentGuides:    false,
 			GameSpeedPercent:       100,
 			VideoMode:              VideoModeColor,
+			OriginalGraphics:       false,
 		},
 		HighScore: 0,
 	}

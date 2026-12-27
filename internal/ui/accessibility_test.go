@@ -22,7 +22,7 @@ func TestAccessibilitySettingsPersistAcrossRuns(t *testing.T) {
 	}
 
 	// Toggle every accessibility setting from its default value.
-	for i := 0; i <= 6; i++ {
+	for i := 0; i <= 7; i++ {
 		app.applyAccessibilityChoice(i, 1, true)
 	}
 
@@ -34,6 +34,7 @@ func TestAccessibilitySettingsPersistAcrossRuns(t *testing.T) {
 		ShowAlignmentGuides:    true,
 		GameSpeedPercent:       125,
 		VideoMode:              config.VideoModeMonochrome,
+		OriginalGraphics:       true,
 	}
 	if app.cfg.Accessibility != want {
 		t.Fatalf("in-memory cfg mismatch:\n got: %+v\nwant: %+v", app.cfg.Accessibility, want)
@@ -46,5 +47,12 @@ func TestAccessibilitySettingsPersistAcrossRuns(t *testing.T) {
 	reloaded := config.Load(cfgPath)
 	if reloaded.Accessibility != want {
 		t.Fatalf("persisted config mismatch:\n got: %+v\nwant: %+v", reloaded.Accessibility, want)
+	}
+
+	// Confirming BACK (index 8) exits back to the return screen.
+	app.returnScreen = ScreenTitle
+	app.applyAccessibilityChoice(8, 1, true)
+	if app.screen != ScreenTitle {
+		t.Fatalf("expected BACK to return to ScreenTitle, got %v", app.screen)
 	}
 }

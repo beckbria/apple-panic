@@ -149,6 +149,62 @@ func addSpriteOutline(src *image.NRGBA) *image.NRGBA {
 	return dst
 }
 
+// buildDigArcSprites composes shovel-free stationary player bodies from the classic
+// dig frames plus crisp left/right pivoting shovel sprites for smooth 60 FPS dig arcs.
+func buildDigArcSprites(digR0, digR1, digL0, digL1 *image.NRGBA) (bodyR, bodyL, shovelR, shovelL *ebiten.Image) {
+	copyRegion := func(dst, src *image.NRGBA, x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if c := src.NRGBAAt(x, y); c.A != 0 {
+					dst.SetNRGBA(x, y, c)
+				}
+			}
+		}
+	}
+
+	// Stationary right-facing body: head/neck from digR0 (rows 0..4), torso (cols 0..5, rows 5..9), legs from digR1 (rows 10..15).
+	rawBodyR := image.NewNRGBA(digR0.Bounds())
+	copyRegion(rawBodyR, digR0, 0, 0, 42, 10)
+	copyRegion(rawBodyR, digR1, 0, 10, 12, 20)
+	copyRegion(rawBodyR, digR1, 0, 20, 42, 32)
+	bodyR = ebiten.NewImageFromImage(addSpriteOutline(rawBodyR))
+
+	// Stationary left-facing body: head from digL0 (rows 0..3), neck/torso from digL1 (cols 8..13, rows 4..9), legs from digL1 (rows 10..15).
+	rawBodyL := image.NewNRGBA(digL0.Bounds())
+	copyRegion(rawBodyL, digL0, 0, 0, 42, 8)
+	copyRegion(rawBodyL, digL1, 16, 8, 42, 20)
+	copyRegion(rawBodyL, digL1, 0, 20, 42, 32)
+	bodyL = ebiten.NewImageFromImage(addSpriteOutline(rawBodyL))
+
+	// Right-pointing arm + shovel shaft + spade blade in 2x subpixels (28x14, pivot at (4, 7)).
+	const sw, sh = 28, 14
+	rawShovelR := image.NewNRGBA(image.Rect(0, 0, sw, sh))
+	fillWhite := func(x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				rawShovelR.SetNRGBA(x, y, colWhite)
+			}
+		}
+	}
+	fillWhite(4, 6, 11, 9)  // Arm & hands gripping shaft
+	fillWhite(11, 6, 19, 8) // Shovel shaft
+	fillWhite(19, 4, 23, 10) // Spade blade
+	fillWhite(23, 5, 25, 9)  // Tapered blade tip
+
+	outlinedR := addSpriteOutline(rawShovelR)
+	rawShovelL := image.NewNRGBA(image.Rect(0, 0, sw, sh))
+	for y := 0; y < sh; y++ {
+		for x := 0; x < sw; x++ {
+			rawShovelL.SetNRGBA(sw-1-x, y, rawShovelR.NRGBAAt(x, y))
+		}
+	}
+	outlinedL := addSpriteOutline(rawShovelL)
+
+	shovelR = ebiten.NewImageFromImage(outlinedR)
+	shovelL = ebiten.NewImageFromImage(outlinedL)
+	return bodyR, bodyL, shovelR, shovelL
+}
+
 // LoadClassicPack builds the default Asset Pack from the embedded classic
 // binary, extracting all sprites, environment tiles, HUD glyphs, and
 // the animated title sequence.
@@ -176,7 +232,7 @@ func LoadClassicPack() (*Pack, error) {
 	}
 
 	// 1. Decode Player Sprites (10 frames, 21x16 base, col=0, shift=0).
-	decodePlayerFrame := func(baseAddr int) *ebiten.Image {
+	decodePlayerRaw := func(baseAddr int) *image.NRGBA {
 		var hgr [0x2000]byte
 		for r := 0; r < 16; r++ {
 			lo := hgrLineOffset(r)
@@ -184,8 +240,10 @@ func LoadClassicPack() (*Pack, error) {
 				hgr[lo+k] = memGame[baseAddr+r*3+k]
 			}
 		}
-		im := addSpriteOutline(renderHGRRegion(hgr[:], 0, 0, 21, 16, true))
-		return ebiten.NewImageFromImage(im)
+		return renderHGRRegion(hgr[:], 0, 0, 21, 16, true)
+	}
+	decodePlayerFrame := func(baseAddr int) *ebiten.Image {
+		return ebiten.NewImageFromImage(addSpriteOutline(decodePlayerRaw(baseAddr)))
 	}
 
 	runR0 := decodePlayerFrame(0x6000)
@@ -194,10 +252,16 @@ func LoadClassicPack() (*Pack, error) {
 	runL1 := decodePlayerFrame(0x6480)
 	climb0 := decodePlayerFrame(0x6600)
 	climb1 := decodePlayerFrame(0x6780)
-	digR0 := decodePlayerFrame(0x6900) // shovel down
-	digR1 := decodePlayerFrame(0x6A80) // shovel up
-	digL0 := decodePlayerFrame(0x6C00) // shovel down
-	digL1 := decodePlayerFrame(0x6D80) // shovel up
+	digR0Raw := decodePlayerRaw(0x6900) // shovel down
+	digR1Raw := decodePlayerRaw(0x6A80) // shovel up
+	digL0Raw := decodePlayerRaw(0x6C00) // shovel down
+	digL1Raw := decodePlayerRaw(0x6D80) // shovel up
+	digR0 := ebiten.NewImageFromImage(addSpriteOutline(digR0Raw))
+	digR1 := ebiten.NewImageFromImage(addSpriteOutline(digR1Raw))
+	digL0 := ebiten.NewImageFromImage(addSpriteOutline(digL0Raw))
+	digL1 := ebiten.NewImageFromImage(addSpriteOutline(digL1Raw))
+
+	p.PlayerDigBodyRight, p.PlayerDigBodyLeft, p.ShovelRight, p.ShovelLeft = buildDigArcSprites(digR0Raw, digR1Raw, digL0Raw, digL1Raw)
 
 	p.Animations["player_idle_right"] = &Animation{Frames: []*ebiten.Image{runR0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}
 	p.Animations["player_idle_left"] = &Animation{Frames: []*ebiten.Image{runL0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}

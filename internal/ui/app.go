@@ -490,7 +490,7 @@ func (a *App) updateAccessibility() error {
 		return nil
 	}
 
-	const totalItems = 8
+	const totalItems = 9
 	if a.menuUpPressed() {
 		a.menuIndex = (a.menuIndex - 1 + totalItems) % totalItems
 		a.sfx.Play(audio.SfxMenuMove)
@@ -544,6 +544,9 @@ func (a *App) applyAccessibilityChoice(index, dir int, confirmed bool) {
 		}
 		a.sfx.Play(audio.SfxMenuSelect)
 	case 7:
+		acc.OriginalGraphics = !acc.OriginalGraphics
+		a.sfx.Play(audio.SfxMenuSelect)
+	case 8:
 		if confirmed {
 			a.sfx.Play(audio.SfxMenuSelect)
 			a.menuIndex = 0
@@ -918,7 +921,22 @@ func (a *App) renderWorldToCanvas() {
 	p.DrawLogical(dst, p.GroundFloor, 0, float64(sim.GroundFloorY), assets.BaseWidth, 2)
 
 	// 3. Draw hole cutouts on the 5 brick girders
-	if nStages := len(p.HoleStages); nStages > 0 {
+	if !w.Accessibility.OriginalGraphics {
+		for _, h := range w.Holes {
+			if h.Stage <= 0 {
+				continue
+			}
+			fy := sim.BrickFloorYs[h.FloorIdx]
+			drawSmoothHoleCutout(dst, float64(2*h.X), float64(fy), w.HoleRenderStage(h), sf)
+		}
+		for _, ch := range w.ClosingHoles {
+			if ch.VisualStage <= 0 {
+				continue
+			}
+			fy := sim.BrickFloorYs[ch.FloorIdx]
+			drawSmoothHoleCutout(dst, float64(2*ch.X), float64(fy), ch.VisualStage, sf)
+		}
+	} else if nStages := len(p.HoleStages); nStages > 0 {
 		for _, h := range w.Holes {
 			if h.Stage <= 0 {
 				continue
@@ -1015,47 +1033,62 @@ func (a *App) renderWorldToCanvas() {
 		if hasCatchingMonster && i == w.CatchingMonsterSlot {
 			continue
 		}
-		p.DrawAnimation(dst, monsterAnimKey(m.Type), m.AnimFrame, a.elapsedSec, float64(2*m.X), float64(m.Y))
+		mx, my := w.MonsterRenderPos(i)
+		p.DrawAnimation(dst, monsterAnimKey(m.Type), m.AnimFrame, a.elapsedSec, 2*mx, my)
 	}
 
 	// 8. Draw Player (solid underneath catching monster; blink rapidly on oxygen death)
 	if w.Phase != sim.PhaseDying || hasCatchingMonster || int(a.elapsedSec*16)%2 == 0 {
 		pl := &w.Player
-		var animKey string
-		step := pl.AnimStep
-		switch pl.State {
-		case sim.PlayerClimbing:
-			animKey = "player_climb"
-			step = (pl.Y >> 2) & 1
-		case sim.PlayerFalling:
-			animKey = "player_fall"
-		case sim.PlayerDigging, sim.PlayerFilling:
+		px, py := w.PlayerRenderPos()
+		if (pl.State == sim.PlayerDigging || pl.State == sim.PlayerFilling) && !w.Accessibility.OriginalGraphics {
+			digKey := "player_dig_left"
 			if pl.FacingRight {
-				animKey = "player_dig_right"
-			} else {
-				animKey = "player_dig_left"
+				digKey = "player_dig_right"
 			}
-			if pl.ShovelDown {
-				step = 1
+			// Use smooth pivoting shovel arc unless an external HD pack supplies a >2-frame dig strip.
+			if anim := p.Animations[digKey]; anim == nil || len(anim.Frames) <= 2 {
+				p.DrawPlayerDigArc(dst, pl.FacingRight, 2*px, py, w.PlayerDigShovelHeight())
 			} else {
-				step = 0
+				p.DrawAnimation(dst, digKey, 0, a.elapsedSec, 2*px, py)
 			}
-		case sim.PlayerRunning:
-			if pl.FacingRight {
-				animKey = "player_run_right"
-			} else {
-				animKey = "player_run_left"
+		} else {
+			var animKey string
+			step := pl.AnimStep
+			switch pl.State {
+			case sim.PlayerClimbing:
+				animKey = "player_climb"
+				step = (pl.Y >> 2) & 1
+			case sim.PlayerFalling:
+				animKey = "player_fall"
+			case sim.PlayerDigging, sim.PlayerFilling:
+				if pl.FacingRight {
+					animKey = "player_dig_right"
+				} else {
+					animKey = "player_dig_left"
+				}
+				if pl.ShovelDown {
+					step = 1
+				} else {
+					step = 0
+				}
+			case sim.PlayerRunning:
+				if pl.FacingRight {
+					animKey = "player_run_right"
+				} else {
+					animKey = "player_run_left"
+				}
+				step = pl.X & 1
+			default:
+				if pl.FacingRight {
+					animKey = "player_idle_right"
+				} else {
+					animKey = "player_idle_left"
+				}
+				step = pl.X & 1
 			}
-			step = pl.X & 1
-		default:
-			if pl.FacingRight {
-				animKey = "player_idle_right"
-			} else {
-				animKey = "player_idle_left"
-			}
-			step = pl.X & 1
+			p.DrawAnimation(dst, animKey, step, a.elapsedSec, 2*px, py)
 		}
-		p.DrawAnimation(dst, animKey, step, a.elapsedSec, float64(2*pl.X), float64(pl.Y))
 	}
 
 	// 8b. Draw Catching Monster jumping onto / perched atop the player's head
@@ -1074,6 +1107,45 @@ func (a *App) renderWorldToCanvas() {
 			px = 250
 		}
 		drawHUDNumber(p, dst, pop.Points, 4, px, float64(pop.Y))
+	}
+}
+
+// drawSmoothHoleCutout renders a continuously interpolated 60 FPS cutout matching
+// the classic Apple II 5-stage bowl geometry at integer stages 1..5.
+func drawSmoothHoleCutout(dst *ebiten.Image, logicalX, logicalY, stage, sf float64) {
+	if stage <= 0 {
+		return
+	}
+	if stage >= 5.0 {
+		vector.DrawFilledRect(dst, float32(logicalX*sf), float32(logicalY*sf), float32(14.0*sf), float32(6.0*sf), color.Black, false)
+		return
+	}
+	if stage <= 1.0 {
+		midH := stage
+		tipH := stage
+		vector.DrawFilledRect(dst, float32((logicalX+2.0)*sf), float32(logicalY*sf), float32(10.0*sf), float32(midH*sf), color.Black, false)
+		vector.DrawFilledRect(dst, float32((logicalX+4.0)*sf), float32((logicalY+midH)*sf), float32(6.0*sf), float32(tipH*sf), color.Black, false)
+		return
+	}
+	if stage <= 4.0 {
+		fullH := stage - 1.0
+		vector.DrawFilledRect(dst, float32(logicalX*sf), float32(logicalY*sf), float32(14.0*sf), float32(fullH*sf), color.Black, false)
+		vector.DrawFilledRect(dst, float32((logicalX+2.0)*sf), float32((logicalY+fullH)*sf), float32(10.0*sf), float32(1.0*sf), color.Black, false)
+		vector.DrawFilledRect(dst, float32((logicalX+4.0)*sf), float32((logicalY+fullH+1.0)*sf), float32(6.0*sf), float32(1.0*sf), color.Black, false)
+		return
+	}
+	t := stage - 4.0
+	fullH := 3.0 + 3.0*t
+	vector.DrawFilledRect(dst, float32(logicalX*sf), float32(logicalY*sf), float32(14.0*sf), float32(fullH*sf), color.Black, false)
+	if fullH < 4.0 {
+		vector.DrawFilledRect(dst, float32((logicalX+2.0)*sf), float32((logicalY+fullH)*sf), float32(10.0*sf), float32((4.0-fullH)*sf), color.Black, false)
+	}
+	if fullH < 5.0 {
+		tipTop := fullH
+		if tipTop < 4.0 {
+			tipTop = 4.0
+		}
+		vector.DrawFilledRect(dst, float32((logicalX+4.0)*sf), float32((logicalY+tipTop)*sf), float32(6.0*sf), float32((5.0-tipTop)*sf), color.Black, false)
 	}
 }
 
@@ -1212,12 +1284,12 @@ func (a *App) drawAccessibilityOverlay(screen *ebiten.Image) {
 	u := sw / 1120.0
 	vector.DrawFilledRect(screen, 0, 0, float32(sw), float32(sh), uiDim, false)
 
-	boxW, boxH := 960*u, 660*u
+	boxW, boxH := 960*u, 684*u
 	boxX, boxY := (sw-boxW)/2, (sh-boxH)/2
 	drawModalBox(screen, float32(boxX), float32(boxY), float32(boxW), float32(boxH), uiPurple)
 
-	a.font.DrawCentered(screen, "ACCESSIBILITY & GAMEPLAY SETTINGS", sw/2, boxY+22*u, 2.6*u, uiPurple)
-	a.font.DrawCentered(screen, "USE ENTER OR LEFT/RIGHT TO TOGGLE   ESC: BACK", sw/2, boxY+54*u, 1.7*u, uiGray)
+	a.font.DrawCentered(screen, "ACCESSIBILITY & GAMEPLAY SETTINGS", sw/2, boxY+20*u, 2.6*u, uiPurple)
+	a.font.DrawCentered(screen, "USE ENTER OR LEFT/RIGHT TO TOGGLE   ESC: BACK", sw/2, boxY+50*u, 1.7*u, uiGray)
 
 	acc := a.cfg.Accessibility
 	type rowSpec struct {
@@ -1279,9 +1351,15 @@ func (a *App) drawAccessibilityOverlay(screen *ebiten.Image) {
 			on:    acc.VideoMode == config.VideoModeMonochrome,
 			desc:  "Switches between Apple II color and 1980s green monochrome monitor.",
 		},
+		{
+			title: "ORIGINAL GRAPHICS",
+			val:   onOff(acc.OriginalGraphics),
+			on:    acc.OriginalGraphics,
+			desc:  "Uses classic stepped Apple II movement instead of smooth 60 FPS motion.",
+		},
 	}
 
-	y := boxY + 90*u
+	y := boxY + 84*u
 	for i, r := range rows {
 		clr := uiWhite
 		prefix := "  "
@@ -1289,15 +1367,15 @@ func (a *App) drawAccessibilityOverlay(screen *ebiten.Image) {
 			clr = uiOrange
 			prefix = "> "
 		}
-		a.font.DrawShadowed(screen, prefix+r.title, boxX+44*u, y, 2.1*u, clr)
+		a.font.DrawShadowed(screen, prefix+r.title, boxX+44*u, y, 2.0*u, clr)
 		valClr := uiGray
 		if r.on {
 			valClr = uiGreen
 		}
-		valW := float64(len(r.val)) * 8.0 * 2.1 * u
-		a.font.DrawShadowed(screen, r.val, boxX+boxW-44*u-valW, y, 2.1*u, valClr)
-		a.font.DrawShadowed(screen, r.desc, boxX+76*u, y+24*u, 1.35*u, uiBlue)
-		y += 72 * u
+		valW := float64(len(r.val)) * 8.0 * 2.0 * u
+		a.font.DrawShadowed(screen, r.val, boxX+boxW-44*u-valW, y, 2.0*u, valClr)
+		a.font.DrawShadowed(screen, r.desc, boxX+76*u, y+22*u, 1.35*u, uiBlue)
+		y += 66 * u
 	}
 
 	backClr := uiWhite

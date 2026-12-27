@@ -19,6 +19,9 @@ func TestDefaultsRebindingAndPersistence(t *testing.T) {
 	if cfg.Accessibility.VideoMode != VideoModeColor {
 		t.Fatalf("expected VideoMode to default to %q, got %q", VideoModeColor, cfg.Accessibility.VideoMode)
 	}
+	if cfg.Accessibility.OriginalGraphics {
+		t.Fatalf("expected OriginalGraphics to default to false")
+	}
 	if k, _ := cfg.KeyFor(ActionUp); k != ebiten.KeyW {
 		t.Fatalf("expected W for Up, got %v", k)
 	}
@@ -54,6 +57,7 @@ func TestDefaultsRebindingAndPersistence(t *testing.T) {
 	cfg.Accessibility.ShowAlignmentGuides = true
 	cfg.Accessibility.GameSpeedPercent = 125
 	cfg.Accessibility.VideoMode = VideoModeMonochrome
+	cfg.Accessibility.OriginalGraphics = true
 	cfg.Muted = true
 	cfg.HighScore = 12400
 

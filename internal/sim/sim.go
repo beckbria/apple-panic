@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"math"
 	"math/rand"
 
 	"apple-panic/internal/audio"
@@ -78,6 +79,9 @@ const (
 type Player struct {
 	X           int
 	Y           int
+	PrevX       int
+	PrevY       int
+	hasPrev     bool
 	FacingRight bool
 	State       PlayerState
 	AnimStep    int
@@ -93,10 +97,20 @@ type Player struct {
 
 // Hole represents a partially or fully dug pit in one of the 5 brick girders.
 type Hole struct {
-	FloorIdx int // 0..4 corresponding to BrickFloorYs
-	X        int // Even logical X in [2..130]
-	Stage    int // 1..5 (5 = fully open hole)
-	Occupied bool
+	FloorIdx       int // 0..4 corresponding to BrickFloorYs
+	X              int // Even logical X in [2..130]
+	Stage          int // 1..5 (5 = fully open hole)
+	Occupied       bool
+	VisualStage    float64 // Smoothly interpolated cutout depth [0..5] for 60 FPS rendering
+	hasVisualStage bool
+}
+
+// ClosingHole tracks the brief visual-only closing animation after a hole's
+// final stage (1 -> 0) is filled so it seals smoothly at 60 FPS.
+type ClosingHole struct {
+	FloorIdx    int
+	X           int
+	VisualStage float64
 }
 
 // YHole returns the scanline immediately above the hole's brick girder (floorY - 1: 15, 47, 79, 111, or 143).
@@ -128,6 +142,9 @@ type Monster struct {
 	Type              levels.MonsterType
 	X                 int
 	Y                 int
+	PrevX             int
+	PrevY             int
+	hasPrev           bool
 	Dir               Dir
 	State             MonsterState
 	AnimFrame         int
@@ -199,6 +216,7 @@ type World struct {
 	LayoutCounter int
 	Ladders       []levels.Ladder
 	Holes         []Hole
+	ClosingHoles  []ClosingHole
 	Player        Player
 	Monsters      [8]Monster
 	Popups        []ScorePopup
@@ -300,6 +318,7 @@ func (w *World) setupLevel(isDeathRetry bool) {
 	w.Oxygen = MaxOxygen
 	w.OxygenLoopCount = 0
 	w.Holes = w.Holes[:0]
+	w.ClosingHoles = w.ClosingHoles[:0]
 	w.Popups = w.Popups[:0]
 	w.accumPlayerSteps = 0
 	w.accumMonsterPass = 0
@@ -384,6 +403,7 @@ func (w *World) Update(dt float64, in InputSnapshot) {
 	case PhaseSirenFreeze:
 		w.PhaseTimer -= dt
 		if w.PhaseTimer <= 0 {
+			w.syncRenderPrevPositions()
 			w.Phase = PhasePlaying
 		}
 		return
@@ -436,6 +456,10 @@ func (w *World) Update(dt float64, in InputSnapshot) {
 	}
 	outerRate := BaseOuterLoopsPerSec * speedMul
 	playerStepRate := outerRate * 2.0
+
+	// Advance smooth 60 FPS hole carving/closing visual progress (1 stage per 8
+	// player ticks so each dig/fill scoop finishes its visual transition cleanly).
+	w.updateHoleVisualStages(dt * (playerStepRate / 8.0))
 
 	// Progressive monster speed-up as oxygen enters the low-oxygen danger zone:
 	// Oxygen >= 30: 1.0x; 20..29: 9/8x; 10..19: 10/8x; 1..9: 11/8x.
@@ -581,17 +605,140 @@ func (w *World) killPlayerWithMonster(slot int) {
 	if w.Phase != PhasePlaying {
 		return
 	}
-	w.Phase = PhaseDying
-	w.PhaseTimer = DeathDuration
-	w.CatchAnimElapsed = 0
 	if slot >= 0 && slot < len(w.Monsters) && w.Monsters[slot].Active {
 		w.CatchingMonsterSlot = slot
-		w.CatchStartX = float64(w.Monsters[slot].X)
-		w.CatchStartY = float64(w.Monsters[slot].Y)
+		w.CatchStartX, w.CatchStartY = w.MonsterRenderPos(slot)
 	} else {
 		w.CatchingMonsterSlot = -1
 	}
+	w.syncRenderPrevPositions()
+	w.Phase = PhaseDying
+	w.PhaseTimer = DeathDuration
+	w.CatchAnimElapsed = 0
 	w.emit(audio.SfxPlayerDeath)
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func (w *World) syncRenderPrevPositions() {
+	w.Player.PrevX = w.Player.X
+	w.Player.PrevY = w.Player.Y
+	w.Player.hasPrev = false
+	for i := range w.Monsters {
+		m := &w.Monsters[i]
+		m.PrevX = m.X
+		m.PrevY = m.Y
+		m.hasPrev = false
+	}
+}
+
+// PlayerRenderPos returns the player's logical (X, Y) for rendering, smoothly
+// interpolated at 60 FPS between simulation ticks unless OriginalGraphics is enabled.
+func (w *World) PlayerRenderPos() (float64, float64) {
+	p := &w.Player
+	if w.Accessibility.OriginalGraphics || w.Phase != PhasePlaying || !p.hasPrev {
+		return float64(p.X), float64(p.Y)
+	}
+	alpha := clamp01(w.accumPlayerSteps)
+	x := float64(p.PrevX) + float64(p.X-p.PrevX)*alpha
+	y := float64(p.PrevY) + float64(p.Y-p.PrevY)*alpha
+	return x, y
+}
+
+// MonsterRenderPos returns the monster's logical (X, Y) for rendering, smoothly
+// interpolated at 60 FPS between simulation passes unless OriginalGraphics is enabled.
+func (w *World) MonsterRenderPos(slot int) (float64, float64) {
+	if slot < 0 || slot >= len(w.Monsters) {
+		return 0, 0
+	}
+	m := &w.Monsters[slot]
+	if w.Accessibility.OriginalGraphics || w.Phase != PhasePlaying || !m.hasPrev {
+		return float64(m.X), float64(m.Y)
+	}
+	alpha := clamp01(w.accumMonsterPass)
+	x := float64(m.PrevX) + float64(m.X-m.PrevX)*alpha
+	y := float64(m.PrevY) + float64(m.Y-m.PrevY)*alpha
+	return x, y
+}
+
+// PlayerDigShovelHeight returns the normalized shovel arc height in [0.0, 1.0]
+// (0.0 = lowest point in the hole, 1.0 = highest point overhead) during
+// PlayerDigging and PlayerFilling. When OriginalGraphics is enabled, it returns
+// discrete 0.0 or 1.0 matching ShovelDown.
+func (w *World) PlayerDigShovelHeight() float64 {
+	p := &w.Player
+	if p.State != PlayerDigging && p.State != PlayerFilling {
+		return 0
+	}
+	if w.Accessibility.OriginalGraphics || w.Phase != PhasePlaying {
+		if p.ShovelDown {
+			return 1.0
+		}
+		return 0.0
+	}
+
+	u := (float64(p.DigCounter) + clamp01(w.accumPlayerSteps)) / 10.0
+	return 0.5 * (1.0 - math.Cos(2.0*math.Pi*(u-0.35)))
+}
+
+// HoleRenderStage returns the hole's visual cutout stage in [0..5] for rendering.
+// When OriginalGraphics is enabled, it returns the discrete integer Stage.
+func (w *World) HoleRenderStage(h Hole) float64 {
+	if w.Accessibility.OriginalGraphics || !h.hasVisualStage {
+		return float64(h.Stage)
+	}
+	return h.VisualStage
+}
+
+func (w *World) updateHoleVisualStages(step float64) {
+	if step <= 0 {
+		return
+	}
+	for i := range w.Holes {
+		h := &w.Holes[i]
+		target := float64(h.Stage)
+		if !h.hasVisualStage {
+			h.VisualStage = target
+			h.hasVisualStage = true
+			continue
+		}
+		if h.VisualStage < target {
+			h.VisualStage += step
+			if h.VisualStage > target {
+				h.VisualStage = target
+			}
+		} else if h.VisualStage > target {
+			h.VisualStage -= step
+			if h.VisualStage < target {
+				h.VisualStage = target
+			}
+		}
+	}
+	for i := len(w.ClosingHoles) - 1; i >= 0; i-- {
+		w.ClosingHoles[i].VisualStage -= step
+		if w.ClosingHoles[i].VisualStage <= 0 {
+			w.ClosingHoles = append(w.ClosingHoles[:i], w.ClosingHoles[i+1:]...)
+		}
+	}
+}
+
+func (w *World) removeClosingHoleAt(floorIdx, x int) (float64, bool) {
+	for i, ch := range w.ClosingHoles {
+		if ch.FloorIdx == floorIdx && ch.X == x {
+			vs := ch.VisualStage
+			w.ClosingHoles = append(w.ClosingHoles[:i], w.ClosingHoles[i+1:]...)
+			return vs, true
+		}
+	}
+	return 0, false
 }
 
 // CatchingMonsterPos returns the catching monster's interpolated logical (X, Y)
@@ -812,6 +959,7 @@ func (w *World) StepPlayer(in InputSnapshot) {
 		return
 	}
 	p := &w.Player
+	p.PrevX, p.PrevY, p.hasPrev = p.X, p.Y, true
 
 	if w.Accessibility.ToggleControls {
 		w.consumeTogglePresses(&in)
@@ -1242,12 +1390,19 @@ func (w *World) tryPlayerDig() bool {
 	switch p.DigCounter {
 	case 2:
 		if existing != nil {
+			if !existing.hasVisualStage {
+				existing.VisualStage = float64(existing.Stage)
+				existing.hasVisualStage = true
+			}
 			existing.Stage++
 		} else {
+			startVis, _ := w.removeClosingHoleAt(fIdx, holeX)
 			w.Holes = append(w.Holes, Hole{
-				FloorIdx: fIdx,
-				X:        holeX,
-				Stage:    1,
+				FloorIdx:       fIdx,
+				X:              holeX,
+				Stage:          1,
+				VisualStage:    startVis,
+				hasVisualStage: true,
 			})
 		}
 	case 4:
@@ -1301,9 +1456,22 @@ func (w *World) tryPlayerFill() bool {
 	p.DigCounter++
 	switch p.DigCounter {
 	case 2:
+		if !existing.hasVisualStage {
+			existing.VisualStage = float64(existing.Stage)
+			existing.hasVisualStage = true
+		}
 		existing.Stage--
 		if existing.Stage <= 0 {
+			vis := existing.VisualStage
 			w.removeHoleAt(fIdx, holeX)
+			if vis > 0 && !w.Accessibility.OriginalGraphics {
+				w.removeClosingHoleAt(fIdx, holeX)
+				w.ClosingHoles = append(w.ClosingHoles, ClosingHole{
+					FloorIdx:    fIdx,
+					X:           holeX,
+					VisualStage: vis,
+				})
+			}
 		}
 	case 4:
 		w.emit(audio.SfxDigScrape)
@@ -1329,12 +1497,15 @@ func (w *World) StepMonsters() {
 		}
 		if fallPaused {
 			if m.State != MonsterFalling {
+				m.PrevX, m.PrevY, m.hasPrev = m.X, m.Y, true
 				continue
 			}
 		} else if w.isFallPaused() && m.State != MonsterFalling {
 			// Another monster in this pass just began falling; pause the remaining monsters.
+			m.PrevX, m.PrevY, m.hasPrev = m.X, m.Y, true
 			continue
 		}
+		m.PrevX, m.PrevY, m.hasPrev = m.X, m.Y, true
 		w.stepSingleMonster(m)
 	}
 	w.checkLevelClear()

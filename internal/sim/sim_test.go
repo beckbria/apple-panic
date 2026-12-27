@@ -849,5 +849,267 @@ func TestJumpToLevel(t *testing.T) {
 	}
 }
 
+func TestSmoothMovementInterpolationAndOriginalGraphicsToggle(t *testing.T) {
+	acc := config.DefaultConfig().Accessibility
+	acc.ToggleControls = false
+	acc.OriginalGraphics = false
+	w := newActiveWorld(acc)
+	w.Player.X = 20
+	w.Player.Y = 0xA0
+	w.Monsters[0] = Monster{
+		Slot:   0,
+		Active: true,
+		Type:   levels.MonsterApple,
+		X:      20,
+		Y:      0x06,
+		Dir:    DirRight,
+		State:  MonsterPatrol,
+	}
+
+	// Step through 16 60Hz frames while moving right:
+	// - Player ticks at 15 Hz (every 4 frames), interpolating +0.25 X per 60Hz frame after the first step.
+	// - Monster ticks at 7.5 Hz (every 8 frames), interpolating +0.25 X per 60Hz frame after the first pass.
+	var playerXs, monsterXs []float64
+	for i := 0; i < 16; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Right: true})
+		px, _ := w.PlayerRenderPos()
+		mx, _ := w.MonsterRenderPos(0)
+		playerXs = append(playerXs, px)
+		monsterXs = append(monsterXs, mx)
+	}
+
+	// Verify fractional 60Hz player movement between simulation steps (frames 4..7: 20.25, 20.5, 20.75).
+	hasFractionalPlayer := false
+	for i := 1; i < len(playerXs); i++ {
+		if playerXs[i] < playerXs[i-1] {
+			t.Fatalf("player render X moved backward at frame %d: %v", i, playerXs)
+		}
+		if playerXs[i] != float64(int(playerXs[i])) {
+			hasFractionalPlayer = true
+		}
+	}
+	if !hasFractionalPlayer {
+		t.Fatalf("expected fractional 60Hz player positions, got %v", playerXs)
+	}
+
+	// Verify fractional 60Hz monster movement between simulation passes (frames 8..15: 20.25..21.75).
+	hasFractionalMonster := false
+	for i := 1; i < len(monsterXs); i++ {
+		if monsterXs[i] < monsterXs[i-1] {
+			t.Fatalf("monster render X moved backward at frame %d: %v", i, monsterXs)
+		}
+		if monsterXs[i] != float64(int(monsterXs[i])) {
+			hasFractionalMonster = true
+		}
+	}
+	if !hasFractionalMonster {
+		t.Fatalf("expected fractional 60Hz monster positions, got %v", monsterXs)
+	}
+
+	// Toggling OriginalGraphics=true immediately disables sub-tick interpolation
+	// and returns exact stepped logical coordinates.
+	w.Update(1.0/60.0, InputSnapshot{Right: true})
+	w.Accessibility.OriginalGraphics = true
+	pxOrig, pyOrig := w.PlayerRenderPos()
+	if pxOrig != float64(w.Player.X) || pyOrig != float64(w.Player.Y) {
+		t.Fatalf("OriginalGraphics player pos = (%.2f, %.2f), want (%d, %d)", pxOrig, pyOrig, w.Player.X, w.Player.Y)
+	}
+	mxOrig, myOrig := w.MonsterRenderPos(0)
+	if mxOrig != float64(w.Monsters[0].X) || myOrig != float64(w.Monsters[0].Y) {
+		t.Fatalf("OriginalGraphics monster pos = (%.2f, %.2f), want (%d, %d)", mxOrig, myOrig, w.Monsters[0].X, w.Monsters[0].Y)
+	}
+}
+
+func TestSmoothInterpolationDuringFallPauseAndSirenFreeze(t *testing.T) {
+	acc := config.DefaultConfig().Accessibility
+	acc.PauseWhileMonsterFalls = true
+	acc.OriginalGraphics = false
+	w := newActiveWorld(acc)
+	w.Player.X = 20
+	w.Player.Y = 0xA0
+
+	// Monster 0 patrolling on top floor; Monster 1 is a Butterfly about to fall 1 floor and survive.
+	w.Monsters[0] = Monster{
+		Slot: 0, Active: true, Type: levels.MonsterApple,
+		X: 20, Y: 0x06, Dir: DirRight, State: MonsterPatrol,
+	}
+	w.Monsters[1] = Monster{
+		Slot: 1, Active: true, Type: levels.MonsterButterfly,
+		X: 60, Y: 0x66 + 9, State: MonsterTrapped,
+		TrappedFloor: 3, TrappedHoleX: 60, WiggleTicks: TrappedWiggleTicks,
+	}
+
+	// Start the fall on pass 1, then advance 60Hz frames until PhaseSirenFreeze triggers.
+	w.StepMonsters() // Monster 0 steps 20->22, Monster 1 starts falling
+	w.StepMonsters() // Pass 2: Monster 0 paused (PrevX=22, X=22), Monster 1 falls +8
+	frozenX, _ := w.MonsterRenderPos(0)
+	prevFallY, _ := w.MonsterRenderPos(1)
+	smoothFallSteps := 0
+
+	for i := 0; i < 40 && w.Phase == PhasePlaying; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Right: true})
+		if w.Phase == PhasePlaying {
+			mx0, _ := w.MonsterRenderPos(0)
+			if mx0 != frozenX {
+				t.Fatalf("paused Monster 0 drifted/looped during fall: got %.2f, want %.2f", mx0, frozenX)
+			}
+			_, my1 := w.MonsterRenderPos(1)
+			dy := my1 - prevFallY
+			if dy < 0 {
+				t.Fatalf("falling Monster 1 moved upward: %.2f < %.2f", my1, prevFallY)
+			}
+			if dy > 0 && dy < 8 {
+				smoothFallSteps++
+			}
+			prevFallY = my1
+		}
+	}
+	if smoothFallSteps < 8 {
+		t.Fatalf("expected falling monster to advance in sub-8px 60Hz increments, got only %d smooth steps", smoothFallSteps)
+	}
+	if w.Phase != PhaseSirenFreeze {
+		t.Fatalf("expected PhaseSirenFreeze after Butterfly survived 1-floor drop, got %v", w.Phase)
+	}
+
+	// During PhaseSirenFreeze, surviving Butterfly must sit squarely on its landed floor Y.
+	landedY := w.Monsters[1].Y
+	_, myFreeze := w.MonsterRenderPos(1)
+	if myFreeze != float64(landedY) {
+		t.Fatalf("expected landed Y=%d during PhaseSirenFreeze, got %.2f", landedY, myFreeze)
+	}
+
+	// Wait for PhaseSirenFreeze to end and verify Monster 1 does not snap backward on the first Playing frame.
+	for i := 0; i < 60 && w.Phase == PhaseSirenFreeze; i++ {
+		w.Update(1.0/60.0, InputSnapshot{})
+	}
+	if w.Phase != PhasePlaying {
+		t.Fatalf("expected PhasePlaying after siren freeze, got %v", w.Phase)
+	}
+	_, myResume := w.MonsterRenderPos(1)
+	if myResume != float64(landedY) {
+		t.Fatalf("expected Monster 1 to stay at landed Y=%d upon resuming PhasePlaying, got %.2f", landedY, myResume)
+	}
+}
+
+func TestSmoothDigAndFillAnimationsAndOriginalGraphicsToggle(t *testing.T) {
+	acc := config.DefaultConfig().Accessibility
+	acc.ToggleControls = false
+	acc.OriginalGraphics = false
+	w := newActiveWorld(acc)
+	// Keep 1 dummy monster far away so level does not auto-clear during Update()
+	w.Monsters[0] = Monster{Slot: 0, Active: true, Type: levels.MonsterApple, X: 120, Y: 0x06, State: MonsterPatrol}
+	w.Player.X = 45 // Odd X facing right -> holeX = 52 on Floor 4 (Y = 0x80)
+	w.Player.Y = 0x80
+	w.Player.FacingRight = true
+
+	// 1. Dig a single scoop (~40 60Hz frames = 10 player ticks):
+	//    verify player remains stationary while shovel sweeps smoothly through a full [0, 1] arc
+	//    and the hole carves smoothly at 60 FPS.
+	sawFractionalDigStage := false
+	minH, maxH := 1.0, 0.0
+	midHeights := 0
+	var prevH float64
+	hasPrevH := false
+	var prevVisStage float64
+
+	for i := 0; i < 44; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Dig: true})
+		if w.Player.State == PlayerDigging {
+			px, py := w.PlayerRenderPos()
+			if px != 45 || py != 0x80 {
+				t.Fatalf("expected player to stay stationary at (45, 0x80) while digging, got (%.2f, %.2f)", px, py)
+			}
+			h := w.PlayerDigShovelHeight()
+			if h < minH {
+				minH = h
+			}
+			if h > maxH {
+				maxH = h
+			}
+			if h > 0.1 && h < 0.9 {
+				midHeights++
+			}
+			if hasPrevH {
+				dh := h - prevH
+				if dh < 0 {
+					dh = -dh
+				}
+				if dh > 0.15 {
+					t.Fatalf("shovel height jumped abruptly by %.3f (%.3f -> %.3f) on frame %d", dh, prevH, h, i)
+				}
+			}
+			prevH = h
+			hasPrevH = true
+		}
+		if h := w.FindHoleAt(4, 52); h != nil {
+			vs := w.HoleRenderStage(*h)
+			if vs < prevVisStage {
+				t.Fatalf("hole visual stage regressed while digging: %.3f < %.3f", vs, prevVisStage)
+			}
+			if vs > 0 && vs < float64(h.Stage) {
+				sawFractionalDigStage = true
+			}
+			prevVisStage = vs
+		}
+	}
+	if minH > 0.05 || maxH < 0.95 || midHeights < 20 {
+		t.Fatalf("expected full smooth shovel arc across [0,1], got min=%.3f max=%.3f midFrames=%d", minH, maxH, midHeights)
+	}
+	if !sawFractionalDigStage {
+		t.Fatalf("expected fractional 60Hz hole cutout depth while digging")
+	}
+
+	// 2. Fill the Stage-1 hole back to 0 and verify smooth ClosingHole animation seals to completion.
+	sawClosingHole := false
+	sawClosingFractional := false
+	for i := 0; i < 44; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Fill: true})
+		if w.Player.State == PlayerFilling {
+			px, py := w.PlayerRenderPos()
+			if px != 45 || py != 0x80 {
+				t.Fatalf("expected player to stay stationary at (45, 0x80) while filling, got (%.2f, %.2f)", px, py)
+			}
+		}
+		if len(w.ClosingHoles) > 0 {
+			sawClosingHole = true
+			vs := w.ClosingHoles[0].VisualStage
+			if vs > 0 && vs < 1.0 {
+				sawClosingFractional = true
+			}
+		}
+	}
+	if !sawClosingHole || !sawClosingFractional {
+		t.Fatalf("expected smooth ClosingHole animation when filling final stage (saw=%v, frac=%v)",
+			sawClosingHole, sawClosingFractional)
+	}
+	if len(w.Holes) != 0 || len(w.ClosingHoles) != 0 {
+		t.Fatalf("expected hole and closing animation to finish completely, got holes=%d closing=%d",
+			len(w.Holes), len(w.ClosingHoles))
+	}
+
+	// 3. OriginalGraphics=true restores discrete 0.0/1.0 shovel height and discrete hole stages.
+	w.Accessibility.OriginalGraphics = true
+	for i := 0; i < 16; i++ {
+		w.Update(1.0/60.0, InputSnapshot{Dig: true})
+		if w.Player.State == PlayerDigging {
+			gotH := w.PlayerDigShovelHeight()
+			wantH := 0.0
+			if w.Player.ShovelDown {
+				wantH = 1.0
+			}
+			if gotH != wantH {
+				t.Fatalf("OriginalGraphics shovel height mismatch: got %.2f, want %.2f", gotH, wantH)
+			}
+		}
+		if h := w.FindHoleAt(4, 52); h != nil {
+			if got := w.HoleRenderStage(*h); got != float64(h.Stage) {
+				t.Fatalf("OriginalGraphics hole render stage = %.2f, want discrete %d", got, h.Stage)
+			}
+		}
+	}
+}
+
+
+
 
 
