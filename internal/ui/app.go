@@ -822,11 +822,11 @@ func (a *App) drawPlayingScreen(screen *ebiten.Image) {
 
 	case sim.PhaseGameOver:
 		vector.DrawFilledRect(screen, 0, 0, float32(sw), float32(sh), uiDim, false)
-		drawModalBox(screen, float32(sw/2-260*u), float32(sh/2-115*u), float32(520*u), float32(230*u), uiOrange)
-		a.font.DrawCentered(screen, "GAME OVER", sw/2, sh/2-82*u, 3.6*u, uiOrange)
-		a.font.DrawCentered(screen, fmt.Sprintf("FINAL SCORE: %06d", a.world.Score), sw/2, sh/2-22*u, 2.2*u, uiWhite)
-		a.font.DrawCentered(screen, fmt.Sprintf("REACHED LEVEL %d OF %d", a.world.Level, levels.MaxLevel), sw/2, sh/2+12*u, 2.0*u, uiBlue)
-		a.font.DrawCentered(screen, "ENTER/SPACE: PLAY AGAIN    ESC: TITLE", sw/2, sh/2+66*u, 1.8*u, uiGreen)
+		dlg := gameOverDialogLayout(sw, sh, a.world.Score, a.world.Level, levels.MaxLevel)
+		drawModalBox(screen, float32(dlg.X), float32(dlg.Y), float32(dlg.W), float32(dlg.H), uiOrange)
+		for _, line := range dlg.Lines {
+			a.font.DrawCentered(screen, line.Text, sw/2, line.Y, line.Scale, line.Color)
+		}
 
 	case sim.PhaseVictory:
 		vector.DrawFilledRect(screen, 0, 0, float32(sw), float32(sh), uiDim, false)
@@ -1307,6 +1307,35 @@ func (a *App) drawAccessibilityOverlay(screen *ebiten.Image) {
 		backPrefix = "> "
 	}
 	a.font.DrawShadowed(screen, backPrefix+"BACK", boxX+44*u, y+10*u, 2.2*u, backClr)
+}
+
+type modalTextLine struct {
+	Text  string
+	Y     float64
+	Scale float64
+	Color color.Color
+}
+
+type modalBoxLayout struct {
+	X, Y, W, H float64
+	Lines      []modalTextLine
+}
+
+func gameOverDialogLayout(sw, sh float64, score, level, maxLevel int) modalBoxLayout {
+	u := sw / 1120.0
+	return modalBoxLayout{
+		X: sw/2 - 260*u,
+		Y: sh/2 - 115*u,
+		W: 520 * u,
+		H: 230 * u,
+		Lines: []modalTextLine{
+			{Text: "GAME OVER", Y: sh/2 - 86*u, Scale: 3.6 * u, Color: uiOrange},
+			{Text: fmt.Sprintf("FINAL SCORE: %06d", score), Y: sh/2 - 32*u, Scale: 2.2 * u, Color: uiWhite},
+			{Text: fmt.Sprintf("REACHED LEVEL %d OF %d", level, maxLevel), Y: sh/2 + 2*u, Scale: 2.0 * u, Color: uiBlue},
+			{Text: "ENTER/SPACE: PLAY AGAIN", Y: sh/2 + 44*u, Scale: 1.8 * u, Color: uiGreen},
+			{Text: "ESC: TITLE", Y: sh/2 + 72*u, Scale: 1.8 * u, Color: uiGreen},
+		},
+	}
 }
 
 func drawModalBox(dst *ebiten.Image, x, y, w, h float32, border color.Color) {

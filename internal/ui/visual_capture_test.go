@@ -96,6 +96,14 @@ func (c *captureGame) Draw(screen *ebiten.Image) {
 	// 8. Monochrome Mode: Gameplay
 	c.app.screen = ScreenPlaying
 	save("shot_gameplay_mono.png")
+
+	// 9. Game Over Dialog (Color)
+	c.app.cfg.Accessibility.VideoMode = config.VideoModeColor
+	c.app.world.Level = 9
+	c.app.world.Score = 31080
+	c.app.world.Phase = sim.PhaseGameOver
+	c.app.screen = ScreenPlaying
+	save("shot_gameover.png")
 }
 
 func TestVisualScreens(t *testing.T) {
