@@ -150,14 +150,32 @@ func addSpriteOutline(src *image.NRGBA) *image.NRGBA {
 }
 
 // buildDigArcSprites composes shovel-free stationary player bodies from the classic
-// dig frames plus crisp left/right pivoting shovel sprites for smooth 60 FPS dig arcs.
-func buildDigArcSprites(digR0, digR1, digL0, digL1 *image.NRGBA) (bodyR, bodyL, shovelR, shovelL *ebiten.Image) {
+// dig frames plus crisp left/right pivoting pickaxe (dig) and shovel (fill) sprites.
+func buildDigArcSprites(digR0, digR1, digL0, digL1 *image.NRGBA) (bodyR, bodyL, pickR, pickL, shovelR, shovelL *ebiten.Image) {
 	copyRegion := func(dst, src *image.NRGBA, x0, y0, x1, y1 int) {
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
 				if c := src.NRGBAAt(x, y); c.A != 0 {
 					dst.SetNRGBA(x, y, c)
 				}
+			}
+		}
+	}
+	mirrorAndOutline := func(rawR *image.NRGBA) (*ebiten.Image, *ebiten.Image) {
+		b := rawR.Bounds()
+		w, h := b.Dx(), b.Dy()
+		rawL := image.NewNRGBA(b)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				rawL.SetNRGBA(w-1-x, y, rawR.NRGBAAt(x, y))
+			}
+		}
+		return ebiten.NewImageFromImage(addSpriteOutline(rawR)), ebiten.NewImageFromImage(addSpriteOutline(rawL))
+	}
+	fillWhite := func(dst *image.NRGBA, x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				dst.SetNRGBA(x, y, colWhite)
 			}
 		}
 	}
@@ -176,33 +194,39 @@ func buildDigArcSprites(digR0, digR1, digL0, digL1 *image.NRGBA) (bodyR, bodyL, 
 	copyRegion(rawBodyL, digL1, 0, 20, 42, 32)
 	bodyL = ebiten.NewImageFromImage(addSpriteOutline(rawBodyL))
 
+	// Right-pointing arm + pickaxe handle + curved double-pointed pick head (28x16 subpixels, pivot at (4, 7.5)).
+	rawPickR := image.NewNRGBA(image.Rect(0, 0, 28, 16))
+	fillWhite(rawPickR, 4, 6, 11, 9)   // Arm & hands gripping handle
+	fillWhite(rawPickR, 11, 6, 24, 8)  // Handle extending through head eye
+	fillWhite(rawPickR, 20, 4, 23, 11) // Central pickaxe head collar
+	fillWhite(rawPickR, 19, 3, 22, 4)  // Upper curved pick blade
+	fillWhite(rawPickR, 18, 2, 20, 3)  // Upper pick tip
+	fillWhite(rawPickR, 19, 11, 22, 12) // Lower curved pick blade
+	fillWhite(rawPickR, 18, 12, 20, 13) // Lower pick tip
+	pickR, pickL = mirrorAndOutline(rawPickR)
+
 	// Right-pointing arm + shovel shaft + spade blade in 2x subpixels (28x14, pivot at (4, 7)).
-	const sw, sh = 28, 14
-	rawShovelR := image.NewNRGBA(image.Rect(0, 0, sw, sh))
-	fillWhite := func(x0, y0, x1, y1 int) {
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				rawShovelR.SetNRGBA(x, y, colWhite)
-			}
+	// Arm extends back to x=2 with an open proximal edge so it stays seamlessly joined to the
+	// torso while thrusting forward during the low ground-to-hole filling motion.
+	rawShovelR := image.NewNRGBA(image.Rect(0, 0, 28, 14))
+	fillWhite(rawShovelR, 2, 6, 11, 9)   // Arm & hands gripping shaft
+	fillWhite(rawShovelR, 11, 6, 19, 8)  // Shovel shaft
+	fillWhite(rawShovelR, 19, 4, 23, 10) // Spade blade
+	fillWhite(rawShovelR, 23, 5, 25, 9)  // Tapered blade tip
+	shovelOutR := addSpriteOutline(rawShovelR)
+	for y := 6; y < 9; y++ {
+		shovelOutR.SetNRGBA(1, y, color.NRGBA{})
+	}
+	shovelOutL := image.NewNRGBA(shovelOutR.Bounds())
+	for y := 0; y < 14; y++ {
+		for x := 0; x < 28; x++ {
+			shovelOutL.SetNRGBA(27-x, y, shovelOutR.NRGBAAt(x, y))
 		}
 	}
-	fillWhite(4, 6, 11, 9)  // Arm & hands gripping shaft
-	fillWhite(11, 6, 19, 8) // Shovel shaft
-	fillWhite(19, 4, 23, 10) // Spade blade
-	fillWhite(23, 5, 25, 9)  // Tapered blade tip
+	shovelR = ebiten.NewImageFromImage(shovelOutR)
+	shovelL = ebiten.NewImageFromImage(shovelOutL)
 
-	outlinedR := addSpriteOutline(rawShovelR)
-	rawShovelL := image.NewNRGBA(image.Rect(0, 0, sw, sh))
-	for y := 0; y < sh; y++ {
-		for x := 0; x < sw; x++ {
-			rawShovelL.SetNRGBA(sw-1-x, y, rawShovelR.NRGBAAt(x, y))
-		}
-	}
-	outlinedL := addSpriteOutline(rawShovelL)
-
-	shovelR = ebiten.NewImageFromImage(outlinedR)
-	shovelL = ebiten.NewImageFromImage(outlinedL)
-	return bodyR, bodyL, shovelR, shovelL
+	return bodyR, bodyL, pickR, pickL, shovelR, shovelL
 }
 
 // LoadClassicPack builds the default Asset Pack from the embedded classic
@@ -261,7 +285,7 @@ func LoadClassicPack() (*Pack, error) {
 	digL0 := ebiten.NewImageFromImage(addSpriteOutline(digL0Raw))
 	digL1 := ebiten.NewImageFromImage(addSpriteOutline(digL1Raw))
 
-	p.PlayerDigBodyRight, p.PlayerDigBodyLeft, p.ShovelRight, p.ShovelLeft = buildDigArcSprites(digR0Raw, digR1Raw, digL0Raw, digL1Raw)
+	p.PlayerDigBodyRight, p.PlayerDigBodyLeft, p.PickaxeRight, p.PickaxeLeft, p.ShovelRight, p.ShovelLeft = buildDigArcSprites(digR0Raw, digR1Raw, digL0Raw, digL1Raw)
 
 	p.Animations["player_idle_right"] = &Animation{Frames: []*ebiten.Image{runR0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}
 	p.Animations["player_idle_left"] = &Animation{Frames: []*ebiten.Image{runL0}, FPS: 0, LogicalWidth: 21, LogicalHeight: 16}

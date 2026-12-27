@@ -669,10 +669,19 @@ func (w *World) MonsterRenderPos(slot int) (float64, float64) {
 	return x, y
 }
 
-// PlayerDigShovelHeight returns the normalized shovel arc height in [0.0, 1.0]
-// (0.0 = lowest point in the hole, 1.0 = highest point overhead) during
-// PlayerDigging and PlayerFilling. When OriginalGraphics is enabled, it returns
-// discrete 0.0 or 1.0 matching ShovelDown.
+func easeDigArc(t float64) float64 {
+	t = clamp01(t)
+	t3 := t * t * t
+	om := 1.0 - t
+	om3 := om * om * om
+	return t3 / (t3 + om3)
+}
+
+// PlayerDigShovelHeight returns the normalized tool arc height in [0.0, 1.0]
+// (0.0 = lowest point striking/scooping in the hole, 1.0 = highest point overhead)
+// during PlayerDigging and PlayerFilling. Uses a steep S-curve so the tool dwells
+// longer at both ends and moves faster through the middle. When OriginalGraphics
+// is enabled, it returns discrete 0.0 or 1.0 matching ShovelDown.
 func (w *World) PlayerDigShovelHeight() float64 {
 	p := &w.Player
 	if p.State != PlayerDigging && p.State != PlayerFilling {
@@ -686,7 +695,12 @@ func (w *World) PlayerDigShovelHeight() float64 {
 	}
 
 	u := (float64(p.DigCounter) + clamp01(w.accumPlayerSteps)) / 10.0
-	return 0.5 * (1.0 - math.Cos(2.0*math.Pi*(u-0.35)))
+	// Align cycle=0.0 with bottom impact (u=0.35) and cycle=0.5 with overhead wind-up (u=0.85).
+	cycle := math.Mod(u-0.35+1.0, 1.0)
+	if cycle < 0.5 {
+		return easeDigArc(cycle * 2.0)
+	}
+	return 1.0 - easeDigArc((cycle-0.5)*2.0)
 }
 
 // HoleRenderStage returns the hole's visual cutout stage in [0..5] for rendering.

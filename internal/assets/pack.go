@@ -72,9 +72,11 @@ type Pack struct {
 
 	Animations map[string]*Animation
 
-	// Stationary digging body + pivoting shovel sprites for smooth 60 FPS dig/fill arc
+	// Stationary digging body + pivoting pickaxe (dig) / shovel (fill) sprites for 60 FPS arcs
 	PlayerDigBodyRight *ebiten.Image // 21 x 16 logical
 	PlayerDigBodyLeft  *ebiten.Image // 21 x 16 logical
+	PickaxeRight       *ebiten.Image // 14 x 8 logical (28 x 16 subpixels, pivot at (4, 7.5))
+	PickaxeLeft        *ebiten.Image // 14 x 8 logical (28 x 16 subpixels, pivot at (24, 7.5))
 	ShovelRight        *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (4, 7))
 	ShovelLeft         *ebiten.Image // 14 x 7 logical (28 x 14 subpixels, pivot at (24, 7))
 
@@ -138,9 +140,10 @@ func (p *Pack) DrawAnimation(dst *ebiten.Image, animKey string, step int, elapse
 	p.DrawLogical(dst, frame, logicalX, logicalY, anim.LogicalWidth, anim.LogicalHeight)
 }
 
-// DrawPlayerDigArc renders the stationary digging player body with the shovel
-// pivoting smoothly in an arc at height in [0.0 (lowest / in hole), 1.0 (highest / overhead)].
-func (p *Pack) DrawPlayerDigArc(dst *ebiten.Image, facingRight bool, logicalX, logicalY, height float64) {
+// DrawPlayerDigArc renders the stationary digging/filling player body with either a
+// pickaxe (when isDigging is true) or shovel (when filling) pivoting smoothly in an arc
+// at height in [0.0 (lowest / in hole), 1.0 (highest / overhead)].
+func (p *Pack) DrawPlayerDigArc(dst *ebiten.Image, facingRight, isDigging bool, logicalX, logicalY, height float64) {
 	if height < 0 {
 		height = 0
 	} else if height > 1 {
@@ -151,45 +154,77 @@ func (p *Pack) DrawPlayerDigArc(dst *ebiten.Image, facingRight bool, logicalX, l
 		sf = 2.0
 	}
 
-	const (
-		shovelAngleLow  = 0.90  // ~+51.6° (blade down in hole)
-		shovelAngleHigh = -0.74 // ~-42.4° (blade lifted overhead)
-	)
-	angle := shovelAngleLow + (shovelAngleHigh-shovelAngleLow)*height
-
-	body := p.PlayerDigBodyLeft
-	shovel := p.ShovelLeft
+	var angleLow, angleHigh float64
+	var body, tool *ebiten.Image
 	if facingRight {
 		body = p.PlayerDigBodyRight
-		shovel = p.ShovelRight
+	} else {
+		body = p.PlayerDigBodyLeft
 	}
+	if isDigging {
+		angleLow = 0.77   // ~+44° (lower pick point striking into brick)
+		angleHigh = -0.61 // ~-35° (pickaxe raised overhead)
+		if facingRight {
+			tool = p.PickaxeRight
+		} else {
+			tool = p.PickaxeLeft
+		}
+	} else {
+		// Low ground-to-hole shoveling arc: scoop from an unseen pile near the ground
+		// beside the player's feet (+62°), then thrust forward & lift gently (+18°) into the hole.
+		angleLow = 1.08  // ~+62° (blade low near ground by feet)
+		angleHigh = 0.31 // ~+18° (low forward toss over the hole, staying below shoulder height)
+		if facingRight {
+			tool = p.ShovelRight
+		} else {
+			tool = p.ShovelLeft
+		}
+	}
+	angle := angleLow + (angleHigh-angleLow)*height
+
 	if body != nil {
 		p.DrawLogical(dst, body, logicalX, logicalY, 21, 16)
 	}
-	if shovel == nil {
+	if tool == nil {
 		return
 	}
 
-	sb := shovel.Bounds()
-	var pivotSrcX, pivotDstX, rot float64
-	if facingRight {
-		pivotSrcX = 4.0
-		pivotDstX = logicalX + 5.0
-		rot = angle
+	tb := tool.Bounds()
+	var pivotSrcX, pivotDstX, pivotSrcY, pivotDstY, rot float64
+	if isDigging {
+		pivotSrcY = 7.5
+		pivotDstY = logicalY + 6.5
+		if facingRight {
+			pivotSrcX = 4.0
+			pivotDstX = logicalX + 5.0
+			rot = angle
+		} else {
+			pivotSrcX = float64(tb.Dx()) - 4.0
+			pivotDstX = logicalX + 8.5
+			rot = -angle
+		}
 	} else {
-		pivotSrcX = float64(sb.Dx()) - 4.0
-		pivotDstX = logicalX + 8.5
-		rot = -angle
+		// Forward-and-back thrust at waist/hip height while scooping from ground to hole.
+		pivotSrcY = float64(tb.Dy()) / 2.0
+		pivotDstY = logicalY + 8.0 - 0.5*height
+		thrust := 1.5 * height
+		if facingRight {
+			pivotSrcX = 4.0
+			pivotDstX = logicalX + 4.5 + thrust
+			rot = angle
+		} else {
+			pivotSrcX = float64(tb.Dx()) - 4.0
+			pivotDstX = logicalX + 9.0 - thrust
+			rot = -angle
+		}
 	}
-	pivotSrcY := float64(sb.Dy()) / 2.0
-	pivotDstY := logicalY + 6.5
 
 	var op ebiten.DrawImageOptions
 	op.GeoM.Translate(-pivotSrcX, -pivotSrcY)
 	op.GeoM.Scale(sf/2.0, sf/2.0)
 	op.GeoM.Rotate(rot)
 	op.GeoM.Translate(pivotDstX*sf, pivotDstY*sf)
-	dst.DrawImage(shovel, &op)
+	dst.DrawImage(tool, &op)
 }
 
 // ExternalManifest describes an optional JSON manifest for replacing classic assets

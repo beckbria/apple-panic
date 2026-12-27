@@ -1046,9 +1046,9 @@ func (a *App) renderWorldToCanvas() {
 			if pl.FacingRight {
 				digKey = "player_dig_right"
 			}
-			// Use smooth pivoting shovel arc unless an external HD pack supplies a >2-frame dig strip.
+			// Use smooth pivoting pickaxe (dig) / shovel (fill) arc unless an external HD pack supplies a >2-frame dig strip.
 			if anim := p.Animations[digKey]; anim == nil || len(anim.Frames) <= 2 {
-				p.DrawPlayerDigArc(dst, pl.FacingRight, 2*px, py, w.PlayerDigShovelHeight())
+				p.DrawPlayerDigArc(dst, pl.FacingRight, pl.State == sim.PlayerDigging, 2*px, py, w.PlayerDigShovelHeight())
 			} else {
 				p.DrawAnimation(dst, digKey, 0, a.elapsedSec, 2*px, py)
 			}

@@ -1003,11 +1003,14 @@ func TestSmoothDigAndFillAnimationsAndOriginalGraphicsToggle(t *testing.T) {
 	w.Player.FacingRight = true
 
 	// 1. Dig a single scoop (~40 60Hz frames = 10 player ticks):
-	//    verify player remains stationary while shovel sweeps smoothly through a full [0, 1] arc
+	//    verify player remains stationary while tool sweeps smoothly through [0, 1] with
+	//    more time spent dwelling at both ends and faster motion through the middle,
 	//    and the hole carves smoothly at 60 FPS.
 	sawFractionalDigStage := false
 	minH, maxH := 1.0, 0.0
-	midHeights := 0
+	endFrames, midFrames := 0, 0
+	var maxMidDH, sumEndDH float64
+	endDHCount := 0
 	var prevH float64
 	hasPrevH := false
 	var prevVisStage float64
@@ -1026,16 +1029,25 @@ func TestSmoothDigAndFillAnimationsAndOriginalGraphicsToggle(t *testing.T) {
 			if h > maxH {
 				maxH = h
 			}
-			if h > 0.1 && h < 0.9 {
-				midHeights++
+			isEnd := h < 0.15 || h > 0.85
+			if isEnd {
+				endFrames++
+			} else {
+				midFrames++
 			}
 			if hasPrevH {
 				dh := h - prevH
 				if dh < 0 {
 					dh = -dh
 				}
-				if dh > 0.15 {
-					t.Fatalf("shovel height jumped abruptly by %.3f (%.3f -> %.3f) on frame %d", dh, prevH, h, i)
+				if dh > 0.20 {
+					t.Fatalf("tool height jumped abruptly by %.3f (%.3f -> %.3f) on frame %d", dh, prevH, h, i)
+				}
+				if isEnd {
+					sumEndDH += dh
+					endDHCount++
+				} else if dh > maxMidDH {
+					maxMidDH = dh
 				}
 			}
 			prevH = h
@@ -1052,8 +1064,15 @@ func TestSmoothDigAndFillAnimationsAndOriginalGraphicsToggle(t *testing.T) {
 			prevVisStage = vs
 		}
 	}
-	if minH > 0.05 || maxH < 0.95 || midHeights < 20 {
-		t.Fatalf("expected full smooth shovel arc across [0,1], got min=%.3f max=%.3f midFrames=%d", minH, maxH, midHeights)
+	if minH > 0.01 || maxH < 0.99 || midFrames < 10 {
+		t.Fatalf("expected full smooth tool arc across [0,1], got min=%.3f max=%.3f midFrames=%d", minH, maxH, midFrames)
+	}
+	if endFrames <= midFrames {
+		t.Fatalf("expected more time dwelling near ends than mid-swing, got endFrames=%d midFrames=%d", endFrames, midFrames)
+	}
+	avgEndDH := sumEndDH / float64(endDHCount)
+	if maxMidDH <= avgEndDH*3.0 {
+		t.Fatalf("expected faster swing through middle than at ends: maxMidDH=%.4f avgEndDH=%.4f", maxMidDH, avgEndDH)
 	}
 	if !sawFractionalDigStage {
 		t.Fatalf("expected fractional 60Hz hole cutout depth while digging")
